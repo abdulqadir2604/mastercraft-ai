@@ -13,15 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup MSVC x64
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install Windows Dependencies (vcpkg)
-        shell: pwsh
-        run: |
-          & "$env:VCPKG_ROOT\vcpkg.exe" install curl:x64-windows sqlite3:x64-windows
-
-      - name: Configure CMake (MSVC x64)
+      - name: Configure CMake (MSVC x64 + vcpkg manifest)
         shell: pwsh
         run: |
           cmake -B build -A x64 `
@@ -38,7 +30,6 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item "build/vcpkg_installed/x64-windows/bin/*.dll" "build/apps/desktop/MastercraftStudio_artefacts/Release/" -ErrorAction SilentlyContinue
-          Copy-Item "$env:VCPKG_ROOT/installed/x64-windows/bin/*.dll" "build/apps/desktop/MastercraftStudio_artefacts/Release/" -ErrorAction SilentlyContinue
 
       - name: Upload MASTERCRAFT Studio (.exe)
         uses: actions/upload-artifact@v4
