@@ -13,8 +13,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Windows Dependencies (vcpkg)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_ROOT\vcpkg.exe" install curl:x64-windows sqlite3:x64-windows
+
       - name: Configure CMake (MSVC x64)
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+        shell: pwsh
+        run: |
+          cmake -B build -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
 
       - name: Build Release
         run: cmake --build build --config Release --parallel
@@ -22,11 +34,17 @@ jobs:
       - name: Run Unit Tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Stage Runtime DLLs alongside .exe
+        shell: pwsh
+        run: |
+          Copy-Item "build/vcpkg_installed/x64-windows/bin/*.dll" "build/apps/desktop/MastercraftStudio_artefacts/Release/" -ErrorAction SilentlyContinue
+          Copy-Item "$env:VCPKG_ROOT/installed/x64-windows/bin/*.dll" "build/apps/desktop/MastercraftStudio_artefacts/Release/" -ErrorAction SilentlyContinue
+
       - name: Upload MASTERCRAFT Studio (.exe)
         uses: actions/upload-artifact@v4
         with:
           name: MASTERCRAFT-Studio-Windows-x64
-          path: build/apps/desktop/MastercraftStudio_artefacts/Release/MASTERCRAFT Studio.exe
+          path: build/apps/desktop/MastercraftStudio_artefacts/Release/
 
       - name: Upload MASTERCRAFT Companion (.vst3)
         uses: actions/upload-artifact@v4
@@ -42,7 +60,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libcurl4-openssl-dev libsqlite3-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl-dev xvfb ninja-build
+          sudo apt-get install -y libasound2-dev libcurl4-openssl-dev libsqlite3-dev libfreetype-dev libfontconfig1-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl-dev xvfb ninja-build
 
       - name: Configure & Build
         run: |
