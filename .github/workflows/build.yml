@@ -1,0 +1,53 @@
+name: Build Windows x64 & Linux
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (MSVC x64)
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run Unit Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Upload MASTERCRAFT Studio (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MASTERCRAFT-Studio-Windows-x64
+          path: build/apps/desktop/MastercraftStudio_artefacts/Release/MASTERCRAFT Studio.exe
+
+      - name: Upload MASTERCRAFT Companion (.vst3)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MASTERCRAFT-Companion-VST3-Windows-x64
+          path: build/apps/companion-vst3/MastercraftCompanion_artefacts/Release/VST3/MASTERCRAFT Companion.vst3
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libcurl4-openssl-dev libsqlite3-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl-dev xvfb ninja-build
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Run Unit Tests
+        run: ctest --test-dir build --output-on-failure
