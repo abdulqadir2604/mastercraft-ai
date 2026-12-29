@@ -69,8 +69,11 @@ TEST(PluginHostTest, NativeCatalogDiscoversParametersAndPersistsState) {
 
 TEST(PluginHostTest, ScansAndLoadsBuiltCompanionVst3Bundle) {
     juce::ScopedJuceInitialiser_GUI juce_init;
-    const std::filesystem::path vst3_dir =
-        std::filesystem::path(MASTERCRAFT_BUILD_DIR) / "apps/companion-vst3/MastercraftCompanion_artefacts/Debug/VST3";
+    const auto base = std::filesystem::path(MASTERCRAFT_BUILD_DIR) /
+                      "apps/companion-vst3/MastercraftCompanion_artefacts";
+    const auto release_dir = base / "Release/VST3";
+    const auto debug_dir = base / "Debug/VST3";
+    const auto vst3_dir = std::filesystem::exists(release_dir) ? release_dir : debug_dir;
     if (!std::filesystem::exists(vst3_dir)) {
         GTEST_SKIP() << "Companion VST3 bundle not present at: " << vst3_dir;
     }
@@ -190,16 +193,18 @@ TEST(RenderingAndProjectTest, OfflineRenderAndSqliteRoundTrip) {
     EXPECT_TRUE(std::filesystem::exists(out_wav));
     EXPECT_TRUE(render_res.value().passed_ceiling_check);
 
-    mastercraft::project::ProjectRepository repo(db_path);
-    ASSERT_TRUE(repo.initialize().is_ok());
-    auto proj = repo.create_project("Test Master", src_wav);
-    ASSERT_TRUE(proj.is_ok());
-    ASSERT_TRUE(repo.save_chain(proj.value().project_id, chain).is_ok());
-    ASSERT_TRUE(repo.save_render_output(proj.value().project_id, render_res.value()).is_ok());
+    {
+        mastercraft::project::ProjectRepository repo(db_path);
+        ASSERT_TRUE(repo.initialize().is_ok());
+        auto proj = repo.create_project("Test Master", src_wav);
+        ASSERT_TRUE(proj.is_ok());
+        ASSERT_TRUE(repo.save_chain(proj.value().project_id, chain).is_ok());
+        ASSERT_TRUE(repo.save_render_output(proj.value().project_id, render_res.value()).is_ok());
 
-    auto loaded_proj = repo.get_project(proj.value().project_id);
-    ASSERT_TRUE(loaded_proj.is_ok());
-    EXPECT_EQ(loaded_proj.value().name, "Test Master");
+        auto loaded_proj = repo.get_project(proj.value().project_id);
+        ASSERT_TRUE(loaded_proj.is_ok());
+        EXPECT_EQ(loaded_proj.value().name, "Test Master");
+    }
 
     std::filesystem::remove(src_wav);
     std::filesystem::remove(out_wav);

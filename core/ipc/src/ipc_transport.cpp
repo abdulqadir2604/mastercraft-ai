@@ -165,6 +165,13 @@ mastercraft::common::Result<bool> LocalIpcTransport::start_server(
 
 void LocalIpcTransport::stop_server() {
     if (running_.exchange(false)) {
+#if defined(_WIN32)
+        const std::string pipe_name = pipe_name_for(endpoint_name_);
+        HANDLE wake = CreateFileA(pipe_name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (wake != INVALID_HANDLE_VALUE) {
+            CloseHandle(wake);
+        }
+#endif
         if (server_thread_.joinable()) {
             server_thread_.join();
         }
