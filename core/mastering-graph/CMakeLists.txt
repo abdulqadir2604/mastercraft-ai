@@ -1,5 +1,6 @@
 add_library(mastercraft_mastering_graph STATIC
     src/mastering_chain.cpp
+    src/chain_presets.cpp
 )
 
 target_include_directories(mastercraft_mastering_graph

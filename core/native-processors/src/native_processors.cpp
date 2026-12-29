@@ -54,24 +54,36 @@ NativeParametricEq::NativeParametricEq()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+    addParameter(hpf_freq_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"hpf_freq_hz", 1}, "HPF Freq",
+        juce::NormalisableRange<float>(16.0f, 120.0f, 0.5f, 0.4f), 20.0f, "Hz"));
     addParameter(low_freq_ = new juce::AudioParameterFloat(
         juce::ParameterID{"low_freq_hz", 1}, "Low Freq",
-        juce::NormalisableRange<float>(20.0f, 400.0f, 0.1f, 0.35f), 80.0f, "Hz"));
+        juce::NormalisableRange<float>(20.0f, 400.0f, 0.5f, 0.35f), 80.0f, "Hz"));
     addParameter(low_gain_ = new juce::AudioParameterFloat(
         juce::ParameterID{"low_gain_db", 1}, "Low Gain",
         juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
     addParameter(mid_freq_ = new juce::AudioParameterFloat(
         juce::ParameterID{"mid_freq_hz", 1}, "Mid Freq",
-        juce::NormalisableRange<float>(100.0f, 8000.0f, 1.0f, 0.35f), 500.0f, "Hz"));
+        juce::NormalisableRange<float>(100.0f, 4000.0f, 1.0f, 0.35f), 300.0f, "Hz"));
     addParameter(mid_gain_ = new juce::AudioParameterFloat(
         juce::ParameterID{"mid_gain_db", 1}, "Mid Gain",
         juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
     addParameter(mid_q_ = new juce::AudioParameterFloat(
         juce::ParameterID{"mid_q", 1}, "Mid Q",
         juce::NormalisableRange<float>(0.3f, 8.0f, 0.05f, 0.5f), 1.0f, ""));
+    addParameter(high_mid_freq_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"high_mid_freq_hz", 1}, "High-Mid Freq",
+        juce::NormalisableRange<float>(800.0f, 10000.0f, 1.0f, 0.4f), 2500.0f, "Hz"));
+    addParameter(high_mid_gain_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"high_mid_gain_db", 1}, "High-Mid Gain",
+        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
+    addParameter(high_mid_q_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"high_mid_q", 1}, "High-Mid Q",
+        juce::NormalisableRange<float>(0.3f, 8.0f, 0.05f, 0.5f), 1.0f, ""));
     addParameter(high_freq_ = new juce::AudioParameterFloat(
         juce::ParameterID{"high_freq_hz", 1}, "High Freq",
-        juce::NormalisableRange<float>(2000.0f, 18000.0f, 1.0f, 0.4f), 8000.0f, "Hz"));
+        juce::NormalisableRange<float>(3000.0f, 18000.0f, 1.0f, 0.4f), 10000.0f, "Hz"));
     addParameter(high_gain_ = new juce::AudioParameterFloat(
         juce::ParameterID{"high_gain_db", 1}, "High Gain",
         juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
@@ -83,14 +95,28 @@ bool NativeParametricEq::isBusesLayoutSupported(const BusesLayout& layouts) cons
 
 void NativeParametricEq::prepareToPlay(double sampleRate, int) {
     sample_rate_ = std::max(8000.0, sampleRate);
+    hpf_.reset();
     low_shelf_.reset();
     mid_bell_.reset();
+    high_mid_bell_.reset();
     high_shelf_.reset();
     update_filters();
 }
 
 void NativeParametricEq::update_filters() {
     const double fs = sample_rate_;
+    // 2nd-order Butterworth HPF
+    {
+        const double w0 = 2.0 * kPi * static_cast<double>(hpf_freq_->get()) / fs;
+        const double alpha = std::sin(w0) / std::sqrt(2.0);
+        const double cosw = std::cos(w0);
+        const double a0 = 1.0 + alpha;
+        hpf_.b0 = ((1.0 + cosw) * 0.5) / a0;
+        hpf_.b1 = -(1.0 + cosw) / a0;
+        hpf_.b2 = ((1.0 + cosw) * 0.5) / a0;
+        hpf_.a1 = (-2.0 * cosw) / a0;
+        hpf_.a2 = (1.0 - alpha) / a0;
+    }
     // Low shelf
     {
         const double A = std::pow(10.0, static_cast<double>(low_gain_->get()) / 40.0);
@@ -105,7 +131,7 @@ void NativeParametricEq::update_filters() {
         low_shelf_.a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cosw)) / a0;
         low_shelf_.a2 = ((A + 1.0) + (A - 1.0) * cosw - sqA) / a0;
     }
-    // Mid bell
+    // Low-mid bell
     {
         const double A = std::pow(10.0, static_cast<double>(mid_gain_->get()) / 40.0);
         const double w0 = 2.0 * kPi * static_cast<double>(mid_freq_->get()) / fs;
@@ -117,6 +143,19 @@ void NativeParametricEq::update_filters() {
         mid_bell_.b2 = (1.0 - alpha * A) / a0;
         mid_bell_.a1 = (-2.0 * cosw) / a0;
         mid_bell_.a2 = (1.0 - alpha / A) / a0;
+    }
+    // High-mid bell
+    {
+        const double A = std::pow(10.0, static_cast<double>(high_mid_gain_->get()) / 40.0);
+        const double w0 = 2.0 * kPi * static_cast<double>(high_mid_freq_->get()) / fs;
+        const double alpha = std::sin(w0) / (2.0 * std::max(0.1, static_cast<double>(high_mid_q_->get())));
+        const double cosw = std::cos(w0);
+        const double a0 = 1.0 + alpha / A;
+        high_mid_bell_.b0 = (1.0 + alpha * A) / a0;
+        high_mid_bell_.b1 = (-2.0 * cosw) / a0;
+        high_mid_bell_.b2 = (1.0 - alpha * A) / a0;
+        high_mid_bell_.a1 = (-2.0 * cosw) / a0;
+        high_mid_bell_.a2 = (1.0 - alpha / A) / a0;
     }
     // High shelf
     {
@@ -138,12 +177,16 @@ void NativeParametricEq::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     update_filters();
     const int num_ch = std::min(2, buffer.getNumChannels());
     const int num_samples = buffer.getNumSamples();
+    const bool hpf_active = hpf_freq_->get() > 16.5f;
+
     for (int ch = 0; ch < num_ch; ++ch) {
         float* data = buffer.getWritePointer(ch);
         for (int i = 0; i < num_samples; ++i) {
             double x = static_cast<double>(data[i]);
+            if (hpf_active) x = hpf_.process(ch, x);
             x = low_shelf_.process(ch, x);
             x = mid_bell_.process(ch, x);
+            x = high_mid_bell_.process(ch, x);
             x = high_shelf_.process(ch, x);
             data[i] = static_cast<float>(x);
         }
@@ -176,9 +219,15 @@ NativeCompressor::NativeCompressor()
     addParameter(release_ms_ = new juce::AudioParameterFloat(
         juce::ParameterID{"release_ms", 1}, "Release",
         juce::NormalisableRange<float>(20.0f, 1000.0f, 1.0f, 0.5f), 150.0f, "ms"));
+    addParameter(knee_db_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"knee_db", 1}, "Knee",
+        juce::NormalisableRange<float>(0.0f, 12.0f, 0.5f), 4.0f, "dB"));
     addParameter(makeup_db_ = new juce::AudioParameterFloat(
         juce::ParameterID{"makeup_db", 1}, "Makeup Gain",
         juce::NormalisableRange<float>(-6.0f, 12.0f, 0.1f), 0.0f, "dB"));
+    addParameter(mix_pct_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"mix_pct", 1}, "Parallel Mix",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 100.0f, "%"));
 }
 
 bool NativeCompressor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -197,9 +246,11 @@ void NativeCompressor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     const double thresh = static_cast<double>(threshold_db_->get());
     const double ratio = std::max(1.0, static_cast<double>(ratio_->get()));
+    const double knee = static_cast<double>(knee_db_->get());
     const double atk_coeff = std::exp(-1.0 / (0.001 * static_cast<double>(attack_ms_->get()) * sample_rate_));
     const double rel_coeff = std::exp(-1.0 / (0.001 * static_cast<double>(release_ms_->get()) * sample_rate_));
     const double makeup = std::pow(10.0, static_cast<double>(makeup_db_->get()) / 20.0);
+    const float mix = mix_pct_->get() / 100.0f;
 
     for (int i = 0; i < num_samples; ++i) {
         double peak = 0.0;
@@ -211,12 +262,19 @@ void NativeCompressor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         env_db_ = coeff * env_db_ + (1.0 - coeff) * level_db;
 
         double gr_db = 0.0;
-        if (env_db_ > thresh) {
-            gr_db = (thresh - env_db_) * (1.0 - 1.0 / ratio);
+        const double over = env_db_ - thresh;
+        if (knee > 0.1 && over > -knee * 0.5 && over < knee * 0.5) {
+            const double x = over + knee * 0.5;
+            gr_db = -(1.0 - 1.0 / ratio) * (x * x) / (2.0 * knee);
+        } else if (over > 0.0) {
+            gr_db = -over * (1.0 - 1.0 / ratio);
         }
-        const float gain = static_cast<float>(std::pow(10.0, gr_db / 20.0) * makeup);
+
+        const float wet_gain = static_cast<float>(std::pow(10.0, gr_db / 20.0) * makeup);
         for (int ch = 0; ch < num_ch; ++ch) {
-            buffer.setSample(ch, i, buffer.getSample(ch, i) * gain);
+            const float dry = buffer.getSample(ch, i);
+            const float wet = dry * wet_gain;
+            buffer.setSample(ch, i, dry * (1.0f - mix) + wet * mix);
         }
     }
 }
@@ -226,6 +284,59 @@ void NativeCompressor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void NativeCompressor::setStateInformation(const void* data, int sizeInBytes) {
+    load_params_json(*this, data, sizeInBytes);
+}
+
+// ======================== NativeHarmonicSaturator ========================
+
+NativeHarmonicSaturator::NativeHarmonicSaturator()
+    : AudioProcessor(BusesProperties()
+                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+    addParameter(drive_db_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"drive_db", 1}, "Drive",
+        juce::NormalisableRange<float>(0.0f, 12.0f, 0.1f), 2.5f, "dB"));
+    addParameter(warmth_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"warmth", 1}, "Tape/Tube Warmth",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.35f, ""));
+    addParameter(mix_pct_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"mix_pct", 1}, "Mix",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 50.0f, "%"));
+    addParameter(output_db_ = new juce::AudioParameterFloat(
+        juce::ParameterID{"output_db", 1}, "Output",
+        juce::NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f, "dB"));
+}
+
+bool NativeHarmonicSaturator::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    return supports_mono_or_stereo(layouts);
+}
+
+void NativeHarmonicSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    const double drive = std::pow(10.0, static_cast<double>(drive_db_->get()) / 20.0);
+    const double bias = static_cast<double>(warmth_->get()) * 0.15;
+    const float mix = mix_pct_->get() / 100.0f;
+    const float out_g = std::pow(10.0f, output_db_->get() / 20.0f);
+    const double norm = std::tanh(drive);
+
+    const int num_ch = buffer.getNumChannels();
+    const int num_samples = buffer.getNumSamples();
+    for (int ch = 0; ch < num_ch; ++ch) {
+        float* data = buffer.getWritePointer(ch);
+        for (int i = 0; i < num_samples; ++i) {
+            const float dry = data[i];
+            const double driven = static_cast<double>(dry) * drive;
+            const double sat = (std::tanh(driven + bias) - std::tanh(bias)) / std::max(1.0, norm);
+            const float wet = static_cast<float>(sat);
+            data[i] = (dry * (1.0f - mix) + wet * mix) * out_g;
+        }
+    }
+}
+
+void NativeHarmonicSaturator::getStateInformation(juce::MemoryBlock& destData) {
+    save_params_json(*this, destData);
+}
+
+void NativeHarmonicSaturator::setStateInformation(const void* data, int sizeInBytes) {
     load_params_json(*this, data, sizeInBytes);
 }
 
@@ -299,34 +410,47 @@ bool NativeTruePeakLimiter::isBusesLayoutSupported(const BusesLayout& layouts) c
 void NativeTruePeakLimiter::prepareToPlay(double sampleRate, int) {
     sample_rate_ = std::max(8000.0, sampleRate);
     gain_reduction_ = 1.0;
+    lookahead_samples_ = std::max(1, static_cast<int>(std::llround(0.0025 * sample_rate_)));  // 2.5 ms lookahead
+    delay_write_ = 0;
+    delay_buf_[0].assign(static_cast<size_t>(lookahead_samples_), 0.0f);
+    delay_buf_[1].assign(static_cast<size_t>(lookahead_samples_), 0.0f);
+    setLatencySamples(lookahead_samples_);
 }
 
 void NativeTruePeakLimiter::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
-    const int num_ch = buffer.getNumChannels();
+    const int num_ch = std::min(2, buffer.getNumChannels());
     const int num_samples = buffer.getNumSamples();
     if (num_ch <= 0 || num_samples <= 0) return;
+
+    if (lookahead_samples_ <= 0) {
+        prepareToPlay(sample_rate_, num_samples);
+    }
 
     const double ceiling_lin = std::pow(10.0, static_cast<double>(ceiling_dbtp_->get()) / 20.0);
     const double in_gain = std::pow(10.0, static_cast<double>(input_gain_db_->get()) / 20.0);
     const double rel_coeff = std::exp(-1.0 / (0.001 * static_cast<double>(release_ms_->get()) * sample_rate_));
+    const double atk_coeff = std::exp(-1.0 / (0.0005 * sample_rate_));
 
     for (int i = 0; i < num_samples; ++i) {
         double peak = 0.0;
+        float delayed[2]{0.0f, 0.0f};
         for (int ch = 0; ch < num_ch; ++ch) {
-            const double x = static_cast<double>(buffer.getSample(ch, i)) * in_gain;
-            buffer.setSample(ch, i, static_cast<float>(x));
-            peak = std::max(peak, std::abs(x));
+            const float in_s = static_cast<float>(static_cast<double>(buffer.getSample(ch, i)) * in_gain);
+            peak = std::max(peak, static_cast<double>(std::abs(in_s)));
+            delayed[ch] = delay_buf_[ch][static_cast<size_t>(delay_write_)];
+            delay_buf_[ch][static_cast<size_t>(delay_write_)] = in_s;
         }
+        delay_write_ = (delay_write_ + 1) % lookahead_samples_;
 
         const double target_gr = (peak > ceiling_lin && peak > 1e-12) ? (ceiling_lin / peak) : 1.0;
         if (target_gr < gain_reduction_) {
-            gain_reduction_ = target_gr;  // Instant attack
+            gain_reduction_ = atk_coeff * gain_reduction_ + (1.0 - atk_coeff) * target_gr;
         } else {
             gain_reduction_ = rel_coeff * gain_reduction_ + (1.0 - rel_coeff) * target_gr;
         }
 
         for (int ch = 0; ch < num_ch; ++ch) {
-            const double limited = static_cast<double>(buffer.getSample(ch, i)) * gain_reduction_;
+            const double limited = static_cast<double>(delayed[ch]) * gain_reduction_;
             buffer.setSample(ch, i, static_cast<float>(std::clamp(limited, -ceiling_lin, ceiling_lin)));
         }
     }

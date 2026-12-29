@@ -4,6 +4,7 @@
 #include "mastercraft/audio/audio_importer.hpp"
 #include "mastercraft/dsp/dsp_analyzer.hpp"
 #include "mastercraft/ipc/ipc_transport.hpp"
+#include "mastercraft/mastering/chain_presets.hpp"
 #include "mastercraft/mastering/mastering_chain.hpp"
 #include "mastercraft/plugins/vst3_plugin_host.hpp"
 #include "mastercraft/project/project_repository.hpp"
@@ -250,6 +251,68 @@ TEST(AudioEngineInsertTest, ProcessesAudioThroughLiveMasteringChain) {
     EXPECT_LT(engine.output_peak_dbfs(), -5.5f);
 
     std::filesystem::remove(wav);
+}
+
+TEST(PluginHostTest, SavesAndLoadsVst3CacheWithoutRescanning) {
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    const auto base = std::filesystem::path(MASTERCRAFT_BUILD_DIR) /
+                      "apps/companion-vst3/MastercraftCompanion_artefacts";
+    const auto release_dir = base / "Release/VST3";
+    const auto debug_dir = base / "Debug/VST3";
+    const auto vst3_dir = std::filesystem::exists(release_dir) ? release_dir : debug_dir;
+    if (!std::filesystem::exists(vst3_dir)) {
+        GTEST_SKIP() << "Companion VST3 bundle not present.";
+    }
+
+    const auto cache_dir = std::filesystem::temp_directory_path() / "mc_vst3_cache_test";
+    std::filesystem::remove_all(cache_dir);
+
+    {
+        mastercraft::plugins::Vst3PluginHost host1;
+        host1.set_cache_directory(cache_dir);
+        EXPECT_GE(host1.scan_vst3_directory(vst3_dir), 1);
+    }
+
+    {
+        mastercraft::plugins::Vst3PluginHost host2;
+        host2.set_cache_directory(cache_dir);
+        EXPECT_TRUE(host2.load_cache());
+        bool found_companion = false;
+        for (const auto& d : host2.catalog()) {
+            if (!d.is_native && d.name.find("MASTERCRAFT Companion") != std::string::npos) {
+                found_companion = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found_companion);
+    }
+
+    std::filesystem::remove_all(cache_dir);
+}
+
+TEST(MasteringPresetsTest, AppliesAllBuiltInPremiumChainsAndProcessesAudio) {
+    mastercraft::plugins::Vst3PluginHost host;
+    mastercraft::mastering::MasteringChain chain;
+    chain.prepare(48000.0, 512);
+
+    const auto presets = mastercraft::mastering::list_builtin_chain_presets();
+    EXPECT_EQ(presets.size(), 5u);
+
+    for (const auto& p : presets) {
+        auto res = mastercraft::mastering::apply_builtin_chain_preset(p.id, host, chain);
+        ASSERT_TRUE(res.is_ok()) << p.id << ": " << res.error().message;
+        EXPECT_GE(chain.size(), 3u);
+
+        juce::AudioBuffer<float> buf(2, 512);
+        for (int i = 0; i < 512; ++i) {
+            const float s = 0.5f * static_cast<float>(std::sin(6.2831853 * 440.0 * i / 48000.0));
+            buf.setSample(0, i, s);
+            buf.setSample(1, i, s);
+        }
+        chain.process_block(buf);
+        EXPECT_GT(buf.getMagnitude(0, 512), 0.01f);
+        EXPECT_LE(buf.getMagnitude(0, 512), 1.0f);
+    }
 }
 
 }  // namespace

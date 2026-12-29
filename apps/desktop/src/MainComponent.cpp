@@ -24,6 +24,13 @@ MainComponent::MainComponent() {
     audioEngine_.set_insert_processor(&masteringChain_);
     (void)audioEngine_.initialize_device(2);
 
+    const auto app_data_dir =
+        juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("MASTERCRAFT_AI");
+    pluginHost_.set_cache_directory(
+        std::filesystem::path(app_data_dir.getFullPathName().toStdString()));
+    (void)pluginHost_.load_cache();
+
     const auto db_path = std::filesystem::temp_directory_path() / "mastercraft_studio.db";
     projectRepo_ = std::make_unique<mastercraft::project::ProjectRepository>(db_path);
     (void)projectRepo_->initialize();
@@ -62,7 +69,10 @@ MainComponent::MainComponent() {
     exportButton_.onClick = [this] { export_master_dialog(); };
     addAndMakeVisible(exportButton_);
 
-    metadataLabel_.setText("No audio loaded", juce::dontSendNotification);
+    metadataLabel_.setText(
+        "No audio loaded  |  Catalog: " +
+            juce::String(static_cast<int>(pluginHost_.catalog().size())) + " plugins (cached)",
+        juce::dontSendNotification);
     metadataLabel_.setColour(juce::Label::textColourId, juce::Colour(0xff9da7b3));
     addAndMakeVisible(metadataLabel_);
 
@@ -74,6 +84,16 @@ MainComponent::MainComponent() {
         }
     };
     addAndMakeVisible(waveformView_);
+
+    const auto presets = mastercraft::mastering::list_builtin_chain_presets();
+    for (size_t i = 0; i < presets.size(); ++i) {
+        presetSelector_.addItem(presets[i].name, static_cast<int>(i) + 1);
+    }
+    presetSelector_.setSelectedId(1, juce::dontSendNotification);
+    addAndMakeVisible(presetSelector_);
+
+    applyPresetButton_.onClick = [this] { apply_selected_preset(); };
+    addAndMakeVisible(applyPresetButton_);
 
     chainBox_.setMultiLine(true);
     chainBox_.setReadOnly(true);
@@ -177,10 +197,14 @@ void MainComponent::resized() {
     auto right_panel = area.removeFromRight(360);
     area.removeFromRight(10);
 
-    auto chain_panel = area.removeFromBottom(140);
+    auto chain_panel = area.removeFromBottom(165);
     area.removeFromBottom(8);
 
     waveformView_.setBounds(area);
+    auto preset_bar = chain_panel.removeFromTop(30);
+    presetSelector_.setBounds(preset_bar.removeFromLeft(340).reduced(0, 2));
+    applyPresetButton_.setBounds(preset_bar.removeFromLeft(160).reduced(6, 2));
+    chain_panel.removeFromTop(4);
     chainBox_.setBounds(chain_panel);
     analysisReportBox_.setBounds(right_panel);
 
@@ -368,20 +392,76 @@ void MainComponent::load_reference_dialog() {
 }
 
 void MainComponent::scan_vst3_plugins() {
-    int count = 0;
+    if (pluginHost_.is_scanning()) {
+        pluginHost_.cancel_scan();
+        scanVst3Button_.setButtonText("Scan VST3s");
+        return;
+    }
+
+    std::vector<std::filesystem::path> dirs;
 #if defined(_WIN32)
-    count += pluginHost_.scan_vst3_directory("C:/Program Files/Common Files/VST3");
+    dirs.emplace_back("C:/Program Files/Common Files/VST3");
+    dirs.emplace_back("C:/Program Files (x86)/Common Files/VST3");
 #else
-    count += pluginHost_.scan_vst3_directory("/usr/lib/vst3");
-    count += pluginHost_.scan_vst3_directory("/usr/local/lib/vst3");
-    count += pluginHost_.scan_vst3_directory(
-        std::filesystem::path(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName().toStdString()) / ".vst3");
+    dirs.emplace_back("/usr/lib/vst3");
+    dirs.emplace_back("/usr/local/lib/vst3");
+    dirs.emplace_back(
+        std::filesystem::path(
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName().toStdString()) /
+        ".vst3");
 #endif
-    refresh_chain_box();
-    metadataLabel_.setText("Plugin scan complete. Total catalog plugins: " +
-                               juce::String(static_cast<int>(pluginHost_.catalog().size())) +
-                               " (VST3 discovered: " + juce::String(count) + ")",
+
+    scanVst3Button_.setButtonText("Cancel Scan");
+    metadataLabel_.setText("Scanning VST3 plugins in background (cached & crash-protected)...",
                            juce::dontSendNotification);
+
+    juce::Component::SafePointer<MainComponent> safe_this(this);
+    pluginHost_.scan_vst3_directories_async(
+        std::move(dirs),
+        false,
+        [safe_this](const std::string& current, int count) {
+            juce::MessageManager::callAsync([safe_this, current, count]() {
+                if (!safe_this) return;
+                safe_this->metadataLabel_.setText(
+                    "Scanning: " + juce::String(current) + " (" + juce::String(count) + " cached)",
+                    juce::dontSendNotification);
+            });
+        },
+        [safe_this](int total, int blacklisted) {
+            juce::MessageManager::callAsync([safe_this, total, blacklisted]() {
+                if (!safe_this) return;
+                safe_this->scanVst3Button_.setButtonText("Scan VST3s");
+                safe_this->refresh_chain_box();
+                safe_this->metadataLabel_.setText(
+                    "VST3 scan saved to cache. VST3s: " + juce::String(total) +
+                        " | Blacklisted (crashed): " + juce::String(blacklisted) +
+                        " | Total catalog: " + juce::String(static_cast<int>(safe_this->pluginHost_.catalog().size())),
+                    juce::dontSendNotification);
+            });
+        });
+}
+
+void MainComponent::apply_selected_preset() {
+    const int idx = presetSelector_.getSelectedItemIndex();
+    const auto presets = mastercraft::mastering::list_builtin_chain_presets();
+    if (idx < 0 || static_cast<size_t>(idx) >= presets.size()) return;
+
+    const auto& preset = presets[static_cast<size_t>(idx)];
+    auto res = mastercraft::mastering::apply_builtin_chain_preset(preset.id, pluginHost_, masteringChain_);
+    if (res.is_err()) {
+        analysisReportBox_.setText("Failed to apply preset: " + juce::String(res.error().message));
+        return;
+    }
+
+    refresh_chain_box();
+    if (projectRepo_ && !currentProjectId_.empty()) {
+        (void)projectRepo_->save_chain(currentProjectId_, masteringChain_);
+    }
+    analysisReportBox_.setText(
+        "=== APPLIED BUILT-IN CHAIN ===\n"
+        "Preset: " + juce::String(preset.name) + "\n\n" +
+        juce::String(preset.description) +
+        "\n\nLive playback and offline export now process through this chain. Toggle 'Bypass Chain' to A/B.");
 }
 
 void MainComponent::generate_ai_plan() {

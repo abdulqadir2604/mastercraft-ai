@@ -8,6 +8,7 @@
 #include "mastercraft/audio/audio_importer.hpp"
 #include "mastercraft/dsp/dsp_analyzer.hpp"
 #include "mastercraft/ipc/ipc_transport.hpp"
+#include "mastercraft/mastering/chain_presets.hpp"
 #include "mastercraft/mastering/mastering_chain.hpp"
 #include "mastercraft/plugins/vst3_plugin_host.hpp"
 #include "mastercraft/project/project_repository.hpp"
@@ -35,6 +36,7 @@ private:
     void scan_vst3_plugins();
     void generate_ai_plan();
     void approve_and_apply_plan();
+    void apply_selected_preset();
     void export_master_dialog();
     void update_transport_ui();
     void refresh_chain_box();
@@ -71,6 +73,8 @@ private:
     juce::Label metadataLabel_;
 
     WaveformView waveformView_;
+    juce::ComboBox presetSelector_;
+    juce::TextButton applyPresetButton_{"Apply Built-In Chain"};
     juce::TextEditor chainBox_;
     juce::TextEditor analysisReportBox_;
 
